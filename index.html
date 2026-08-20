@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32-C3 调试版</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/face_detection.js" crossorigin="anonymous"></script>
+  <style>
+    body { background: #111; color: #fff; text-align: center; font-family: sans-serif; margin: 0; padding: 10px; }
+    #container { position: relative; width: 100%; max-width: 600px; margin: 10px auto; }
+    video, canvas { width: 100%; display: block; border-radius: 8px; }
+    canvas { position: absolute; top: 0; left: 0; }
+    #log { background: #333; color: #00ff66; padding: 10px; font-size: 12px; text-align: left; margin: 10px auto; max-width: 600px; border-radius: 5px; height: 100px; overflow-y: scroll; }
+    button { padding: 15px 30px; font-size: 18px; background: #007bff; border: none; color: #fff; border-radius: 5px; margin: 10px; }
+  </style>
+</head>
+<body>
+  <h3>ESP32-C3 人脸识别追踪</h3>
+  <button onclick="connectBLE()">连接蓝牙</button>
+  <div id="container">
+    <video id="webcam" autoplay playsinline muted></video>
+    <canvas id="output_canvas"></canvas>
+  </div>
+  <div id="log">日志区:<br></div>
+
+  <script>
+    function log(msg) { 
+      const logDiv = document.getElementById('log');
+      logDiv.innerHTML += msg + "<br>";
+      logDiv.scrollTop = logDiv.scrollHeight;
+    }
+    window.onerror = function(msg, url, line) { log("<span style='color:red'>Error: " + msg + " at " + line + "</span>"); };
+
+    let bleCharacteristic = null;
+
+    // --- 1. 蓝牙连接 ---
+    async function connectBLE() {
+      try {
+        log("开始搜索蓝牙设备...");
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ name: 'ESP32C3_Tracker' }],
+          optionalServices: ["4fafc201-1fb5-459e-8fcc-c5c9c331914b"]
+        });
+        
+        log("连接设备中...");
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService("4fafc201-1fb5-459e-8fcc-c5c9c331914b");
+        bleCharacteristic = await service.getCharacteristic("beb5483e-36e1-4688-b7f5-ea07361b26a8");
+        log("蓝牙连接成功！");
+      } catch (err) {
+        log("<span style='color:red'>蓝牙报错: " + err + "</span>");
+      }
+    }
+
+    // --- 2. 视觉识别与画框 ---
+    const videoElement = document.getElementById('webcam');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+
+    const faceDetection = new FaceDetection({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${file}`
+    });
+    faceDetection.setOptions({ model: 'short', minDetectionConfidence: 0.5 });
+    
+    faceDetection.onResults((results) => {
+      // 保持 Canvas 尺寸与视频完全对齐
+      canvasElement.width = videoElement.videoWidth;
+      canvasElement.height = videoElement.videoHeight;
+      canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+      if (results.detections && results.detections.length > 0) {
+        const bbox = results.detections[0].boundingBox;
+        
+        // 计算中心点像素坐标
+        const centerX = Math.round(bbox.xCenter * canvasElement.width);
+        const centerY = Math.round(bbox.yCenter * canvasElement.height);
+
+        // 1. 绘制绿色识别框
+        canvasCtx.strokeStyle = '#00FF00';
+        canvasCtx.lineWidth = 3;
+        canvasCtx.strokeRect(
+          bbox.xCenter * canvasElement.width - (bbox.width * canvasElement.width / 2),
+          bbox.yCenter * canvasElement.height - (bbox.height * canvasElement.height / 2),
+          bbox.width * canvasElement.width,
+          bbox.height * canvasElement.height
+        );
+
+        // 2. 绘制中心红点
+        canvasCtx.fillStyle = '#FF0000';
+        canvasCtx.beginPath();
+        canvasCtx.arc(centerX, centerY, 5, 0, 2 * Math.PI);
+        canvasCtx.fill();
+        
+        // 3. 蓝牙连接成功时发送数据
+        if (bleCharacteristic) {
+          const data = new TextEncoder().encode(`${centerX},${centerY}`);
+          bleCharacteristic.writeValueWithoutResponse(data).catch(() => {});
+        }
+      }
+    });
+
+    // 启动摄像头
+    const camera = new Camera(videoElement, {
+      onFrame: async () => { await faceDetection.send({image: videoElement}); },
+      width: 640, height: 480
+    });
+    camera.start().then(() => log("摄像头启动成功")).catch(e => log("摄像头失败: " + e));
+  </script>
+</body>
+</html>
